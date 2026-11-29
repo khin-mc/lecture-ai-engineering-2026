@@ -16,7 +16,7 @@ import sqlite_vec
 
 from app.config import (
     EMBEDDING_DIMENSIONS, EMBEDDING_MAX_TOKENS, EMBEDDING_MODEL,
-    RAG_DB, RAG_DOCUMENT_IDS, RAG_SOURCE, RAG_TOP_K, RAG_TREE, get_api_key,
+    RAG_DB, RAG_DOCUMENT_IDS, RAG_NEIGHBORS, RAG_SOURCE, RAG_TOP_K, RAG_TREE, get_api_key,
     RAG_GRAPH, GRAPH_START_K, GRAPH_HOPS, GRAPH_MAX_RESULTS,
 )
 
@@ -138,6 +138,43 @@ def search(query: str) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def add_neighbors(hits: list[dict], window: int = 1, pages: list[dict] | None = None) -> list[dict]:
+    """第5回 宿題（実装）: 検索結果の各ページに、同じ資料の前後 window ページの本文を付ける。
+
+    - 前後ページは、検索結果と同じ document_id の中だけで探す（資料をまたがない）
+    - 検索結果そのものに入っているページや、先の結果に付けたページは重複して付けない
+    - 付けたページにも page・title・section を残し、引用できるようにする
+    """
+    if window <= 0:
+        return hits
+    pages = pages if pages is not None else load_pages(RAG_SOURCE)
+    order = {}  # document_id → その資料のページを順番に並べたリスト
+    for page in pages:
+        order.setdefault(page["document_id"], []).append(page)
+    position = {page["page_id"]: i for doc in order.values() for i, page in enumerate(doc)}
+
+    used = {hit["page_id"] for hit in hits}
+    results = []
+    for hit in hits:
+        doc = order.get(hit["document_id"], [])
+        i = position.get(hit["page_id"])
+        neighbors = []
+        if i is not None:
+            for j in range(i - window, i + window + 1):
+                if j == i or not 0 <= j < len(doc) or doc[j]["page_id"] in used:
+                    continue
+                used.add(doc[j]["page_id"])
+                neighbors.append({"relation": "前のページ" if j < i else "次のページ",
+                                  **{k: doc[j][k] for k in ("page_id", "section", "title", "page", "content")}})
+        results.append({**hit, "neighbors": neighbors})
+    return results
+
+
+def search_with_neighbors(query: str, window: int = RAG_NEIGHBORS) -> list[dict]:
+    """通常の検索をして、window > 0 なら前後ページを付ける。"""
+    return add_neighbors(search(query), window)
+
+
 def search_graph(query: str) -> dict:
     """ベクトル検索を入口に、前後ページと共通用語で候補を広げる。"""
     pages = {page["page_id"]: page for page in load_pages(RAG_SOURCE)}
@@ -201,11 +238,15 @@ def run_full_context(agent, question: str, model, instructions: str, prompt_temp
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="エージェントを使わず、講義資料の検索だけを実行する")
     parser.add_argument("query", help="調べたい内容")
+    parser.add_argument("--neighbors", type=int, default=RAG_NEIGHBORS, help="前後に付けるページ数（宿題・実装）")
     args = parser.parse_args()
-    for i, result in enumerate(search(args.query), 1):
+    for i, result in enumerate(search_with_neighbors(args.query, args.neighbors), 1):
         print(f"\n{'=' * 60}\n検索結果 {i}\n{'=' * 60}")
         print(f"講義: {result['document_title']}")
         print(f"章: {result['section']}")
         print(f"タイトル: {result['title']}")
         print(f"ページ: {result['page']}")
         print(f"\n{result['content']}")
+        for neighbor in result.get("neighbors", []):
+            print(f"\n  ---- {neighbor['relation']}: p.{neighbor['page']} {neighbor['title']}")
+            print("  " + neighbor["content"].replace("\n", "\n  "))
