@@ -34,7 +34,29 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回",
+               "cited_pages_retrieved": "出典のページ"}
+
+# 第8回 宿題（実装）: 出典 1 つ分（「第2回・PDF p.51, p.52」「第2回・PDF p.42-43」など）を、回とページの並びに分けて取り出す
+CITED_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*"
+    r"(p\.?\s*\d+(?:\s*(?:[-‐–〜~]|[,、]\s*(?:p\.?\s*)?)\s*\d+)*)"
+)
+PAGE_RANGE = re.compile(r"(\d+)(?:\s*[-‐–〜~]\s*(\d+))?")
+
+
+def cited_pages(answer: str) -> set[tuple[int, int]]:
+    """回答に書かれた出典の (回, ページ) をすべて返す。p.51, p.52 のような列挙と p.42-43 のような範囲に対応する。"""
+    pages = set()
+    for lecture, page_list in CITED_PAGES.findall(answer):
+        for start, end in PAGE_RANGE.findall(page_list):
+            first = int(start)
+            last = int(end) if end else first
+            if last < first or last - first > 20:  # 逆順や広すぎる範囲は、書いた端のページだけ見る
+                pages |= {(int(lecture), first), (int(lecture), last)}
+                continue
+            pages |= {(int(lecture), n) for n in range(first, last + 1)}
+    return pages
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -157,12 +179,14 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    # 第8回 宿題（実装）: 出典に書いたページが、すべて検索で取得したページに含まれるか。
+    # 出典が 1 つもないときは "citation" で落ちるので、このルールでは二重に落とさない（True）
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        "cited_pages_retrieved": cited_pages(answer) <= retrieved,
     }
 
 
